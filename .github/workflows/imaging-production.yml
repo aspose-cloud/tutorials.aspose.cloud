@@ -18,50 +18,11 @@ on:
   workflow_dispatch:
 
 # A workflow run is made up of one or more jobs that can run sequentially or in parallel
+
 jobs:
-  # This workflow contains a single job called "build"
-  build:
-    # The type of runner that the job will run on
-    runs-on: ubuntu-latest
-
-    # Steps represent a sequence of signature that will be executed as part of the job
-    steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - name: Checkout
-        uses: actions/checkout@v2
-        with:
-            submodules: true  # Fetch Hugo themes
-            fetch-depth: 0    # Fetch all history for .GitInfo and .Lastmod
-      - name: Checkout theme repo
-        uses: actions/checkout@main
-        with:
-          repository: aspose-cloud/tutorials-theme
-          token: ${{ secrets.REPO_TOKEN }}
-          fetch-depth: 0
-          path: themes/tutorials-theme      
-      # Step 2 - Sets up the latest version of Hugo
-      - name: Setup Hugo
-        uses: peaceiris/actions-hugo@v2
-        with:
-            hugo-version: '0.135.0'
-            extended: true
-      - name: Install Dependicies1
-        run:  npm install -D --save autoprefixer
-      - name: Install Dependicies2
-        run:  npm install -D --save postcss-cli
-      # Also specifies the theme we want to use
-      - name: Build
-        run: hugo --configDir config/imaging --environment production --minify
-        
-      - name: Sync to Ceph S3
-        run: |
-          aws s3 sync ./public/ s3://tutorials-aspose-cloud/imaging/             --endpoint-url https://s3.dynabic.com             --acl public-read             --delete
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CEPH_S3_LIVE_ACCESS_KEY }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CEPH_S3_LIVE_SECRET_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-          AWS_ENDPOINT_URL: https://s3-admin.dynabic.com
-
-      - name: Purge BunnyCDN Cache
-        run: |
-           curl -siG             -H "X-Api-Key: ${{ secrets.BUNNY_API_KEY }}"             --data-urlencode "url=https://tutorials.aspose.cloud/imaging"             "https://api.dynabic.com/bn/purge?async=true"
+  publish:
+    uses: ./.github/workflows/reusable-tutorials.yml
+    with:
+      section: imaging
+      environment: production
+    secrets: inherit
