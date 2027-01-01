@@ -1,0 +1,130 @@
+# Builds one section of tutorials.aspose.cloud with Hugo and publishes it.
+# Called by the <section>-staging.yml and <section>-production.yml workflows.
+name: Build and publish a tutorials section
+
+on:
+  workflow_call:
+    inputs:
+      section:
+        description: Section to publish, for example words, pdf or home
+        required: true
+        type: string
+      environment:
+        description: staging or production
+        required: true
+        type: string
+      hugo_version:
+        required: false
+        type: string
+        default: '0.135.0'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true  # Fetch Hugo themes
+          fetch-depth: 0    # Fetch all history for .GitInfo and .Lastmod
+
+      - name: Checkout theme repo
+        uses: actions/checkout@v4
+        with:
+          repository: aspose-cloud/tutorials-theme
+          token: ${{ secrets.REPO_TOKEN }}
+          fetch-depth: 0
+          path: themes/tutorials-theme
+
+      - name: Setup Hugo
+        uses: peaceiris/actions-hugo@v2
+        with:
+          hugo-version: ${{ inputs.hugo_version }}
+          extended: true
+
+      - name: Install dependencies
+        run: |
+          npm install -D --save autoprefixer
+          npm install -D --save postcss-cli
+
+      - name: Build
+        env:
+          SECTION: ${{ inputs.section }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: hugo --configDir "config/$SECTION" --environment "$ENVIRONMENT" --minify
+
+      - name: Pack site
+        run: tar -cf site.tar -C public .
+
+      - name: Upload site
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-${{ inputs.section }}-${{ inputs.environment }}
+          path: site.tar
+          retention-days: 1
+          compression-level: 0
+
+  # Publishing runs on a runner inside the hosting network: since 2026-12-22 the storage
+  # endpoints reject signed requests from outside it. Change the runner without editing
+  # workflows: set the repository variable DEPLOY_RUNNER_LABELS to a JSON value, e.g.
+  # ["self-hosted","ceph-deploy"] (default) or "ubuntu-latest". Pull requests build only.
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ fromJSON(vars.DEPLOY_RUNNER_LABELS || '["self-hosted","ceph-deploy"]') }}
+    env:
+      SECTION: ${{ inputs.section }}
+      ENVIRONMENT: ${{ inputs.environment }}
+    steps:
+      - name: Download site
+        uses: actions/download-artifact@v4
+        with:
+          name: site-${{ inputs.section }}-${{ inputs.environment }}
+
+      - name: Unpack site
+        run: |
+          rm -rf public && mkdir public
+          tar -xf site.tar -C public
+
+      # The home section is the root of the bucket, so it must not delete the other sections.
+      - name: Choose the target
+        id: target
+        run: |
+          if [ "$ENVIRONMENT" = production ]; then
+            { echo "bucket=tutorials-aspose-cloud"; echo "endpoint=https://s3.dynabic.com"; echo "site=https://tutorials.aspose.cloud"; } >> "$GITHUB_OUTPUT"
+          else
+            { echo "bucket=qa-tutorials-aspose-cloud"; echo "endpoint=https://s3-qa.dynabic.com"; echo "site=https://qa-tutorials.aspose.cloud"; } >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$SECTION" = home ]; then
+            { echo "prefix="; echo "path=/"; echo "delete="; } >> "$GITHUB_OUTPUT"
+          else
+            { echo "prefix=$SECTION/"; echo "path=/$SECTION"; echo "delete=--delete"; } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync to Ceph S3
+        env:
+          AWS_ACCESS_KEY_ID: ${{ inputs.environment == 'production' && secrets.CEPH_S3_LIVE_ACCESS_KEY || secrets.CEPH_S3_QA_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ inputs.environment == 'production' && secrets.CEPH_S3_LIVE_SECRET_KEY || secrets.CEPH_S3_QA_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          BUCKET: ${{ steps.target.outputs.bucket }}
+          PREFIX: ${{ steps.target.outputs.prefix }}
+          ENDPOINT: ${{ steps.target.outputs.endpoint }}
+          DELETE: ${{ steps.target.outputs.delete }}
+        run: |
+          aws s3 sync ./public/ "s3://$BUCKET/$PREFIX" \
+            --endpoint-url "$ENDPOINT" \
+            --acl public-read \
+            $DELETE
+
+      - name: Purge BunnyCDN Cache
+        env:
+          PURGE_URL: ${{ steps.target.outputs.site }}${{ steps.target.outputs.path }}
+        run: |
+          curl -siG \
+            -H "X-Api-Key: ${{ secrets.BUNNY_API_KEY }}" \
+            --data-urlencode "url=$PURGE_URL" \
+            "https://api.dynabic.com/bn/purge?async=true"
+
+      - name: Clean up
+        if: always()
+        run: rm -rf public site.tar
